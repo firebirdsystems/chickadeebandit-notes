@@ -136,7 +136,7 @@ import {
   createShareHelper, activeShareLinks, SHARE_EXPIRY_CHOICES, DEFAULT_SHARE_EXPIRY_HOURS,
   chickadee, glyph,
 } from "/hub-sdk.js";
-import { memberName as memberNameOf, mapNoteRows, searchableFields } from "./logic.js";
+import { memberName as memberNameOf, mapNoteRows, searchableFields, makeRowReader } from "./logic.js";
 import { createShareUi, createOverlayView } from "/hub-share-ui.js";
 
 const DB = window.__DB_URL;
@@ -202,14 +202,19 @@ let editingId = null;
 let searchQ = "";
 
 // ── D1 helper ─────────────────────────────────────────────────────────────────
+// Writes this page has had answered. A load notes the count when it starts and
+// starts over if it moved: its rows were read before that write, and putting
+// them on screen would undo it there.
+let writes = 0;
 async function db(sql, params = []) {
   const res = await fetch(DB, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sql, params }),
   });
+  if (!/^\s*SELECT/i.test(sql)) writes++;
   const json = await res.json().catch(() => null);
-  if (!res.ok || !json || typeof json !== "object" || json.error) throw new Error(json?.error || "Couldn’t reach the hub. Try again.");
+  if (!res.ok || !json || typeof json !== "object" || json.error) throw Object.assign(new Error(json?.error || "Couldn’t reach the hub. Try again."), { status: res.status });
   return json;
 }
 
@@ -238,12 +243,17 @@ function setLoadFailed(failed) {
   document.getElementById("search-row").style.display = failed ? "none" : "";
   newBtn.style.display = CAN_WRITE && !failed ? "" : "none";
 }
+const readNotes = makeRowReader(
+  async () => (await db("SELECT id, title, content, created_by, created_at, updated_at FROM app_notes__notes ORDER BY updated_at DESC")).rows,
+  async (after, limit) => (await db("SELECT id, title, content, created_by, created_at, updated_at FROM app_notes__notes WHERE id > ? ORDER BY id LIMIT ?", [after, limit])).rows,
+);
 async function load() {
   try {
-    const result = await db(
-      "SELECT id, title, content, created_by, created_at, updated_at FROM app_notes__notes ORDER BY updated_at DESC"
-    );
-    notes = mapNoteRows(result.rows);
+    const startedAt = writes;
+    const rows = await readNotes();
+    if (writes !== startedAt) return load();
+    // Sorted here too: a table too big for one read comes back in id order.
+    notes = mapNoteRows(rows).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
     notesMap = new Map(notes.map(n => [n.id, n]));
     loaded = true;
     setLoadFailed(false);
@@ -404,6 +414,10 @@ window.removeNote = async (id) => {
   try {
     const { changed } = await db("DELETE FROM app_notes__notes WHERE id = ?", [id]);
     if (changed === 0) throw Object.assign(new Error("This note could not be deleted."), { forUser: true });
+    if (notesMap.delete(id)) {   // brought back by a load that finished before the delete was answered
+      notes = notes.filter(n => n.id !== id);
+      render();
+    }
   } catch (e) {
     // Re-read first, so this line is not replaced by the re-read's own.
     await load();

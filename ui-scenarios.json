@@ -26,6 +26,39 @@
         { "action": "expectCount", "selector": "[data-testid=\"note-card\"]", "count": 1 },
         { "action": "expectNoText", "text": "Discarded Draft" }
       ]
+    },
+    {
+      "name": "a notebook with more writing than one read returns still opens, newest first",
+      "expectsOversizedRead": true,
+      "members": {
+        "member": "adult"
+      },
+      "steps": [
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_notes__notes (id, title, content, created_by, created_at, updated_at) SELECT 'ui-n-' || a.value || '-' || b.value, 'Old note', replace(hex(zeroblob(8000)), '00', 'word '), ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM json_each(?) AS a, json_each(?) AS b",
+          "params": [
+            "{{member}}",
+            "[0,1,2,3,4,5,6,7]",
+            "[0,1,2,3,4,5,6,7]"
+          ]
+        },
+        {
+          "action": "seedRaw",
+          "sql": "INSERT INTO app_notes__notes (id, title, content, created_by, created_at, updated_at) VALUES ('zz-new', 'Spare Key', 'With the neighbour', ?, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')",
+          "params": [
+            "{{member}}"
+          ]
+        },
+        {
+          "action": "open"
+        },
+        {
+          "action": "expectText",
+          "selector": "[data-testid=\"note-card\"]:first-child",
+          "text": "Spare Key"
+        }
+      ]
     }
   ]
 }
